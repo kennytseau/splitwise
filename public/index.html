@@ -311,6 +311,10 @@ button.splitrow[aria-pressed="true"] .cell{color:var(--ink)}
 .pickrow .pk{font-size:16px}
 .pickrow .pv{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pc{color:var(--faint);font-size:19px;line-height:1}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.days .day{min-height:44px;border:1px solid var(--line-strong);border-radius:9px;background:var(--bg);
+  font-size:15px;font-variant-numeric:tabular-nums;-webkit-tap-highlight-color:transparent}
+.days .day.on{background:var(--accent);border-color:var(--accent);color:#04302E;font-weight:600}
 .opts{border-top:1px solid var(--line)}
 .opts.flat{border-top:0;border:1px solid var(--line-strong);border-radius:10px;overflow:hidden}
 .opt{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;width:100%;padding:15px 18px;border-bottom:1px solid var(--line);text-align:left;font-size:15px;-webkit-tap-highlight-color:transparent}
@@ -685,7 +689,7 @@ function ruleOf(s){
 }
 function ruleKey(r,anchor){
   if(!r||!r.unit)return "none";
-  return r.unit+"/"+(r.n>0?r.n:1)+"/"+(r.by?r.by.nth+","+r.by.dow:"");
+  return r.unit+"/"+(r.n>0?r.n:1)+"/"+(r.by?r.by.nth+","+r.by.dow:"")+"/"+(r.dom||"");
 }
 function ordinal(d){
   var s=["th","st","nd","rd"],v=d%100;
@@ -714,8 +718,16 @@ function stepFrom(anchor,rule,k){
   if(rule.unit==="week")return addDays(anchor,7*n*k);
   if(rule.unit==="year")return addMonths(anchor,12*n*k);
   if(rule.unit==="month"){
-    var base=addMonths(anchor,n*k);
-    if(rule.by){var p=dparts(base);return nthWeekday(p.y,p.m,rule.by.nth,rule.by.dow);}
+    var base=addMonths(anchor,n*k),p=dparts(base);
+    if(rule.by)return nthWeekday(p.y,p.m,rule.by.nth,rule.by.dow);
+    /* A day of the month named outright, for a bill that does not land on the
+       day the first one was entered. addMonths has already settled which
+       month this is, so only the day is in question -- and a month too short
+       for it uses its last, which is also what dom -1 asks for. */
+    if(rule.dom){
+      var last=lastDayOf(p.y,p.m);
+      return isoOf({y:p.y,m:p.m,d:rule.dom<0?last:Math.min(rule.dom,last)});
+    }
     return base;
   }
   return null;
@@ -733,7 +745,9 @@ function ruleText(rule,anchor){
   if(rule.unit==="month"){
     var when=rule.by
       ? "the "+(rule.by.nth<0?"last":NTH[rule.by.nth])+" "+DOW[rule.by.dow]
-      : "the "+ordinal(p.d);
+      : rule.dom
+        ? "the "+(rule.dom<0?"last day":ordinal(rule.dom))
+        : "the "+ordinal(p.d);
     return (n===1?"Monthly on ":n===3?"Quarterly on ":"Every "+n+" months on ")+when;
   }
   if(rule.unit==="year")
@@ -757,6 +771,11 @@ function repeatChoices(anchor){
     {id:"w2",rule:{unit:"week",n:2}},
     {id:"m1",rule:{unit:"month",n:1}},
     {id:"mw",rule:{unit:"month",n:1,by:weekdayRule(anchor)}},
+    /* A bill charged every 30 or 31 days drifts against the calendar, which
+       is the point of having them next to the monthly rows rather than
+       folded into them. */
+    {id:"d30",rule:{unit:"day",n:30}},
+    {id:"d31",rule:{unit:"day",n:31}},
     {id:"m3",rule:{unit:"month",n:3}},
     {id:"y1",rule:{unit:"year",n:1}}
   ];
@@ -2141,8 +2160,29 @@ function sheetRepeat(){
   }
   /* A rule built by hand still needs somewhere to show as the current one. */
   if(!seen)h+=optRow(ruleText(F.rule,F.date),true,'data-act="repeatback"');
-  h+='<button class="opt" data-act="repeatcustom"><span>Custom…</span>'
+  h+='<button class="opt" data-act="repeatdom"><span>Monthly on a day you pick</span>'
+    +'<span class="pc">›</span></button>'
+    +'<button class="opt" data-act="repeatcustom"><span>Custom…</span>'
     +'<span class="pc">›</span></button></div>';
+  return h;
+}
+/* The rows above read the day off the date on the form, which is right until
+   it is not: a bill entered on the 3rd that is actually charged on the 1st.
+   This names the day outright, and the date on the form stops mattering to
+   anything but which month the next one falls in. */
+function sheetRepeatDay(){
+  var F=S.sheet,r=F.rule,cur=(r&&r.unit==="month"&&r.dom)||0,d;
+  var h='<div class="shead"><button class="btn ghost" data-act="repeatback" aria-label="Back">‹</button>'
+    +'<h2>Day of the month</h2></div><div class="sbody">'
+    +'<p class="note" style="margin-top:0">It goes in on this day every month, '
+    +'whatever day this one landed on.</p><div class="days">';
+  for(d=1;d<=31;d++)
+    h+='<button class="day'+(cur===d?" on":"")+'" data-act="dompick" data-v="'+d
+      +'" aria-pressed="'+(cur===d)+'">'+d+'</button>';
+  h+='</div><button class="btn block'+(cur===-1?" primary":"")
+    +'" data-act="dompick" data-v="-1" style="margin-top:10px">Last day of the month</button>'
+    +'<p class="note" style="margin-top:10px">A month too short for the day you pick uses its last instead, so the '
+    +'31st comes out as 30 April — and it is back to the 31st in May.</p></div>';
   return h;
 }
 function optRow(label,on,attrs){
@@ -2165,9 +2205,13 @@ function sheetRepeatCustom(){
   if(c.unit==="month"&&isDate(F.date)){
     var wd=weekdayRule(F.date);
     h+='<div class="field"><span class="flabel">Which day</span><div class="opts flat">'
-      +optRow("On the "+ordinal(dparts(F.date).d),!c.by,'data-act="rby" data-v="dom"')
+      +optRow("On the "+ordinal(dparts(F.date).d),!c.by&&!c.dom,'data-act="rby" data-v="anchor"')
       +optRow("On the "+(wd.nth<0?"last":NTH[wd.nth])+" "+DOW[wd.dow],!!c.by,
         'data-act="rby" data-v="dow"')
+      /* Only there once a day has been picked on the other screen -- this is
+         where it shows, so changing the interval does not quietly drop it. */
+      +(c.dom?optRow("On the "+(c.dom<0?"last day":ordinal(c.dom)),!c.by,
+        'data-act="rby" data-v="fixed"'):"")
       +'</div></div>';
   }
   h+='<p class="note">'+esc(ruleText(custRule(c,F.date),F.date))+'. Counting from '
@@ -2181,6 +2225,9 @@ function custRule(c,anchor){
   if(!(n>0))n=1;
   if(c.unit==="month"&&c.by&&isDate(anchor))
     return {unit:"month",n:n,by:weekdayRule(anchor)};
+  /* A day picked on the other screen survives a trip through here, so
+     setting "every 2 months" on top of "the 1st" keeps the 1st. */
+  if(c.unit==="month"&&c.dom)return {unit:"month",n:n,dom:c.dom};
   return {unit:c.unit,n:n};
 }
 function sheetExpense(){
@@ -2188,6 +2235,7 @@ function sheetExpense(){
   if(!g)return "";
   if(F.step==="repeat")return sheetRepeat();
   if(F.step==="custom")return sheetRepeatCustom();
+  if(F.step==="dom")return sheetRepeatDay();
   var cur=g.currency,total=parseMoney(F.amount,cur),i;
   if(isNaN(total))total=0;
   var payTotal=0;
@@ -2975,7 +3023,16 @@ document.addEventListener("click",function(ev){
     return;
   }
   if(a==="repeatopen"){S.sheet.step="repeat";render();return;}
-  if(a==="repeatback"){S.sheet.step=S.sheet.step==="custom"?"repeat":null;render();return;}
+  if(a==="repeatback"){
+    var st=S.sheet.step;
+    S.sheet.step=(st==="custom"||st==="dom")?"repeat":null;
+    render();return;
+  }
+  if(a==="repeatdom"){S.sheet.step="dom";render();return;}
+  if(a==="dompick"){
+    S.sheet.rule={unit:"month",n:1,dom:parseInt(t.getAttribute("data-v"),10)};
+    S.sheet.step=null;render();return;
+  }
   if(a==="repeatpick"){
     var pick=t.getAttribute("data-v"),opts=repeatChoices(S.sheet.date),oi;
     for(oi=0;oi<opts.length;oi++)if(opts[oi].id===pick)S.sheet.rule=opts[oi].rule;
@@ -2983,11 +3040,17 @@ document.addEventListener("click",function(ev){
   }
   if(a==="repeatcustom"){
     var r0=S.sheet.rule;
-    S.sheet.cust={unit:r0&&r0.unit?r0.unit:"month",n:r0&&r0.n>0?r0.n:1,by:!!(r0&&r0.by)};
+    S.sheet.cust={unit:r0&&r0.unit?r0.unit:"month",n:r0&&r0.n>0?r0.n:1,
+      by:!!(r0&&r0.by),dom:(r0&&r0.dom)||0};
     S.sheet.step="custom";render();return;
   }
   if(a==="runit"){S.sheet.cust.unit=t.getAttribute("data-v");render();return;}
-  if(a==="rby"){S.sheet.cust.by=t.getAttribute("data-v")==="dow";render();return;}
+  if(a==="rby"){
+    var bv=t.getAttribute("data-v");
+    S.sheet.cust.by=bv==="dow";
+    if(bv!=="fixed")S.sheet.cust.dom=0;
+    render();return;
+  }
   if(a==="repeatsave"){
     S.sheet.rule=custRule(S.sheet.cust,S.sheet.date);
     S.sheet.step=null;render();return;
