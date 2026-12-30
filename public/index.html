@@ -238,6 +238,26 @@ button.catrow:active{background:var(--surface-2)}
 .cpct{text-align:right;font-size:12.5px;color:var(--faint)}
 @media (max-width:560px){.catrow{grid-template-columns:minmax(0,1fr) minmax(72px,auto) 38px}.track2{display:none}}
 
+/* the expenses behind a slice */
+.erow{display:grid;grid-template-columns:32px minmax(0,1fr) minmax(76px,auto);gap:11px;align-items:center;
+  width:100%;padding:10px 16px;border-bottom:1px solid var(--line);text-align:left;
+  -webkit-tap-highlight-color:transparent}
+.erow:last-of-type{border-bottom:0}
+.erow:active{background:var(--surface-2)}
+.erow .ed{text-align:center;line-height:1.1;color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.erow .ed b{display:block;font-family:var(--font-display);font-size:15px;color:var(--muted);
+  font-weight:600;letter-spacing:0;text-transform:none}
+.erow .et{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The name is clipped if it has to be -- there is always more of it, and the
+   first words identify it. What is under the name is a short fixed set, so it
+   wraps rather than lose the end of "set by hand". */
+.erow .em{font-size:12px;color:var(--faint);margin-top:1px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.erow .em .sw{width:8px;height:8px;margin-right:5px}
+.erow .ea{text-align:right;font-family:var(--font-display);font-size:14.5px}
+.erow .ea.pos{color:var(--credit)}
+.byhand{color:var(--accent-ink)}
+
 /* activity */
 .act{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:11px 16px;border-bottom:1px solid var(--line);align-items:start}
 .act:last-child{border-bottom:0}
@@ -538,6 +558,7 @@ var S={
   cat:null,                                      /* category singled out in the circle */
   year:null,                                     /* year shown when span is "year" */
   showCats:12,                                   /* merchants listed in the classifier */
+  exprows:40,                                    /* expenses listed under the breakdown */
   catQuery:"",                                   /* classifier search box */
   dirty:{},                                      /* "kind/id" -> 1, awaiting push */
   space:null,                                    /* {id, key} when shared */
@@ -1334,7 +1355,20 @@ function rulesOf(gid){
   var r=S.rules[gid];
   return (r&&r.map)||{};
 }
+/* A category is normally a property of the merchant -- every expense named
+   "Woolworths" is groceries -- which is why the rules are keyed by name. But
+   some are a property of the single line: one Medicare payment that was a
+   refund rather than a bill belongs under Refunds without dragging every
+   other Medicare expense with it. So an expense may carry its own category,
+   and that beats the name. */
 function catOf(e,rules){
+  if(e.spendCat)return e.spendCat;
+  return catBase(e,rules);
+}
+/* The same question with the hand-set answer ignored: what the merchant's
+   name alone says this is. The classifier works in names, so that is the
+   figure it has to show. */
+function catBase(e,rules){
   var byName=rules[normDesc(e.desc)];
   if(byName)return byName;
   if(e.swCat){
@@ -1378,6 +1412,13 @@ function monthLabel(m){
   var p=m.split("-");
   return MONL[(+p[1])-1]+" "+p[0];
 }
+/* What one expense contributes to spending. A credit category always counts
+   against it, whichever way the expense was written down: a rebate arrives
+   from Splitwise as an ordinary positive expense, and the same rebate typed
+   in here is a negative one. They are the same event, and the category -- not
+   the sign -- is what says which way it should pull. Negating the amount
+   instead would turn the typed-in version into spending twice over. */
+function spendOf(e,info){return info.credit?-Math.abs(e.cents):e.cents;}
 /* Totals for one month: per category, per 50/30/20 bucket, and the whole. */
 function monthBreakdown(ex,rules,month,gid){return spanBreakdown(ex,rules,gid,month);}
 /* The same, over any stretch of time, named by the date prefix it shares:
@@ -1389,7 +1430,7 @@ function spanBreakdown(ex,rules,gid,prefix){
     var e=ex[i];
     if(n&&String(e.date).slice(0,n)!==prefix)continue;
     var id=catOf(e,rules),info=catInfo(gid,id);
-    var amt=info.credit?-e.cents:e.cents;
+    var amt=spendOf(e,info);
     cats[id]=(cats[id]||0)+amt;
     var bk=info.bucket;
     if(buckets[bk]===undefined)bk="none";
@@ -1406,8 +1447,9 @@ function allMerchants(ex,rules){
   for(i=0;i<ex.length;i++){
     var e=ex[i],key=normDesc(e.desc)||"(no description)";
     if(!byName[key])
-      byName[key]={key:key,label:e.desc||"(no description)",cents:0,n:0,cat:catOf(e,rules)};
+      byName[key]={key:key,label:e.desc||"(no description)",cents:0,n:0,cat:catBase(e,rules),own:0};
     byName[key].cents+=e.cents;byName[key].n++;
+    if(e.spendCat)byName[key].own++;
   }
   var out=[];
   for(var k in byName)out.push(byName[k]);
@@ -2068,7 +2110,222 @@ function renderSpending(g,ex){
       +' has no category yet, so it is left out of the needs and wants split above. '
       +'Nothing is guessed from a merchant’s name.</span>'
       +'<button class="btn" data-act="classify">Classify merchants</button></div>';
+  h+='</div>';
+  /* Which expenses those figures are made of. Scoped to whatever is picked
+     above it: the period always, and the category once one is singled out. */
+  h+=spendTable(g,ex,rules,prefix,title,sel);
+  return h;
+}
+/* ------------------------------------------------------------------
+   The expenses behind the figures
+
+   A slice says travel cost $1,240 in December. This says which expenses
+   those were -- and since the only reason to look is usually that one of
+   them is in the wrong place, every row is a way into changing it.
+   ------------------------------------------------------------------ */
+function spendExpenses(ex,rules,prefix,catId){
+  /* ex arrives newest first and stays that way: sorting it again here is
+     what used to make a tap on this tab feel slow. */
+  var out=[],i,n=prefix.length;
+  for(i=0;i<ex.length;i++){
+    var e=ex[i];
+    if(n&&String(e.date).slice(0,n)!==prefix)continue;
+    if(catId&&catOf(e,rules)!==catId)continue;
+    out.push(e);
+  }
+  return out;
+}
+function spendTable(g,ex,rules,prefix,title,sel){
+  var list=spendExpenses(ex,rules,prefix,sel),i;
+  var info=sel?catInfo(g.id,sel):null;
+  /* Each row carries its own category when the list is not filtered to one,
+     so the total has to be built the same way the rows are -- summing the
+     raw amounts instead makes the header disagree with what is under it. */
+  var sum=0;
+  for(i=0;i<list.length;i++)
+    sum+=spendOf(list[i],info||catInfo(g.id,catOf(list[i],rules)));
+  var h='<div class="card" style="margin-top:14px"><div class="mhead"><span>'
+    +esc(info?info.label:"Every expense")+'</span>'
+    +'<span class="mt num">'+esc(title)+' · '+esc(fmt(sum,g.currency))+'</span></div>';
+  if(!list.length)
+    return h+'<div class="empty"><p>Nothing here to list.</p></div></div>';
+  h+='<p class="pienote" style="text-align:left;margin:10px 16px 8px">'
+    +list.length+(list.length===1?" expense":" expenses")
+    +(sel?"":", every category")+'. Tap one to move it to another category.</p>';
+  var limit=Math.min(list.length,S.exprows);
+  for(i=0;i<limit;i++){
+    var e=list[i],dp=dparts(e.date),id=catOf(e,rules),ci=catInfo(g.id,id);
+    var sw=id==="unclassified"?"":catColor(id);
+    /* Shown as it counts towards the figure at the top of the card, not as it
+       was typed: under a credit category a refund subtracts, so it reads as a
+       negative in teal however it was written down. Rows that did not add up
+       to their own header would be worse than no rows at all. */
+    var amt=spendOf(e,ci);
+    /* Filtered to one category, naming it on every row says nothing: the
+       heading above already does. What is left is only what sets a row apart
+       from its neighbours, and where there is none the row is a single line. */
+    var bits=[];
+    if(!sel)bits.push('<i class="sw'+(sw?'" style="background:'+sw+'"':' off"')+'></i>'+esc(ci.label));
+    if(e.spendCat)bits.push('<span class="byhand">set by hand</span>');
+    if(e.series)bits.push("repeats");
+    if(e.note)bits.push(esc(e.note));
+    h+='<button class="erow" data-act="expcat" data-id="'+esc(e.id)+'">'
+      +'<span class="ed"><b>'+dp.d+'</b>'+MON[dp.m]+'</span>'
+      +'<span><span class="et">'+esc(e.desc||"(no description)")+'</span>'
+      +(bits.length?'<span class="em">'+bits.join(" · ")+'</span>':"")+'</span>'
+      +'<span class="ea num'+(amt<0?" pos":"")+'">'+esc(fmt(amt,g.currency))+'</span>'
+      +'</button>';
+  }
+  if(list.length>limit)
+    h+='<button class="btn block" data-act="moreexprows" style="margin:12px 16px 16px;width:auto">'
+      +'Show more — '+(list.length-limit)+' still hidden</button>';
   return h+'</div>';
+}
+/* Moving one expense, or every expense sharing its name. Both are real: a
+   rule is right for a merchant that is always the same thing, and wrong for
+   the one payment that was not. The sheet makes which of the two is about to
+   happen impossible to miss, because getting it wrong silently rewrites
+   years of history. */
+function sheetSetcat(){
+  var F=S.sheet,g=S.groups[F.gid],e=S.expenses[F.id],i;
+  if(!g||!e)return "";
+  var rules=rulesOf(g.id),key=normDesc(e.desc)||"(no description)";
+  var all=expensesOf(g.id),kin=0;
+  for(i=0;i<all.length;i++)
+    if((normDesc(all[i].desc)||"(no description)")===key)kin++;
+  var now=catOf(e,rules),base=catBase(e,rules),own=!!e.spendCat;
+  /* With nothing else sharing the name there is no "just this one" to make:
+     setting the rule and setting the expense would do the same thing, and
+     only the rule also answers for the name in the classifier. */
+  var scope=catScope(F,e);
+  var named=!!normDesc(e.desc);
+  var name=e.desc||"(no description)";
+  var h=shead("Move this expense")+'<div class="sbody">'
+    +'<p style="margin-top:0"><b>'+esc(name)+'</b><br>'
+    +'<span class="note" style="margin:0">'+esc(shortDate(e.date))+' · '
+    +esc(fmt(e.cents,g.currency))+' · under <b>'+esc(catInfo(g.id,now).label)+'</b>'
+    +(own?', set by hand':(rules[key]?', from the rule for this name':', which nothing has set'))
+    +'</span></p>';
+  if(kin>1&&named)
+    h+='<div class="field"><span class="flabel">What moves</span>'
+      +'<div class="seg"><button data-act="catscope" data-v="one" aria-pressed="'+(scope==="one")
+      +'">Just this one</button><button data-act="catscope" data-v="all" aria-pressed="'
+      +(scope==="all")+'">All '+kin+'</button></div>'
+      +'<p class="note" style="margin-top:6px">'+(scope==="all"
+        ? 'Every expense named “'+esc(name)+'” moves, past and future — and any of them '
+          +'set by hand goes back to following the name.'
+        : 'Only this one moves. The other '+(kin-1)+' named “'+esc(name)+'” stay where they are.')
+      +'</p></div>';
+  else if(!named)
+    h+='<p class="note">This expense has no description, so there is no name to file it '
+      +'under. The category is set on this one expense.</p>';
+  else
+    h+='<p class="note">Nothing else is named “'+esc(name)+'”, so this sets the category for '
+      +'the name — anything logged under it later lands there too.</p>';
+  var opts=catsFor(g.id),cur=scope==="all"?base:now;
+  h+='<div class="opts flat">';
+  for(i=0;i<opts.length-1;i++){           /* Unclassified is not a destination */
+    var o=opts[i],sw=catColor(o.id);
+    h+='<button class="opt" data-act="applycat" data-id="'+esc(o.id)+'">'
+      +'<span><i class="sw" style="background:'+sw+'"></i> '+esc(o.label)+'</span>'
+      +(o.id===cur?'<span class="ok">now</span>'
+        :'<span class="note" style="margin:0">'+(o.credit?"credit":o.bucket)+'</span>')
+      +'</button>';
+  }
+  h+='</div>';
+  /* Taking a category off is not the same as choosing one, so it is not in
+     the list: it is the one choice that can leave something unclassified. */
+  if(scope==="one"&&own)
+    h+='<div class="field" style="margin-top:16px">'
+      +'<button class="btn block" data-act="applycat" data-id="">Follow the name again</button>'
+      +'<p class="note" style="margin-top:6px">Drops the category set by hand on this one. It '
+      +'goes back to '+esc(catInfo(g.id,base).label)+', like the rest of the name.</p></div>';
+  if(scope==="all"&&rules[key])
+    h+='<div class="field" style="margin-top:16px">'
+      +'<button class="btn block" data-act="applycat" data-id="">Leave this name uncategorised</button>'
+      +'<p class="note" style="margin-top:6px">Removes the rule. These expenses drop out of the '
+      +'needs and wants split until a category is set again.</p></div>';
+  h+='<div class="field" style="margin-top:16px">'
+    +'<button class="btn block" data-act="openexp" data-id="'+esc(e.id)+'">Edit the expense itself</button>'
+    +'<p class="note" style="margin-top:6px">The amount, the date, who paid and how it is split.</p></div>';
+  return h+'</div><div class="sfoot"><button class="btn" data-act="close">Close</button></div>';
+}
+/* One write for the whole change, rules and expenses together: two puts would
+   be two renders, two sync rounds, and a moment where the rule has moved and
+   the overrides it supersedes have not. */
+/* Which of the two changes the sheet is offering. Kept in one place because
+   the sheet says which it is and applyCat has to do that same one. */
+function catScope(F,e){
+  /* An expense with no description has no merchant to make a rule about, and
+     a rule keyed on the empty string is one catOf would never find again. So
+     there is only ever the one expense to change. */
+  if(!normDesc(e.desc))return "one";
+  if(F.scope!=="all"&&F.scope!=="one")return "one";
+  var key=normDesc(e.desc)||"(no description)",all=expensesOf(e.gid),kin=0,i;
+  for(i=0;i<all.length;i++)
+    if((normDesc(all[i].desc)||"(no description)")===key)kin++;
+  return kin>1?F.scope:"all";
+}
+function applyCat(catId){
+  var F=S.sheet,g=S.groups[F.gid],e=F&&S.expenses[F.id];
+  if(!g||!e)return;
+  var key=normDesc(e.desc)||"(no description)",name=e.desc||"(no description)";
+  var label=catId?catInfo(g.id,catId).label:null,i;
+  if(catScope(F,e)==="all"){
+    var all=expensesOf(g.id),hit=0,prevOwn=[],writes=[];
+    for(i=0;i<all.length;i++){
+      if((normDesc(all[i].desc)||"(no description)")!==key)continue;
+      hit++;
+      if(!all[i].spendCat)continue;
+      prevOwn.push({id:all[i].id,cat:all[i].spendCat});
+      var b=JSON.parse(JSON.stringify(all[i]));
+      delete b.spendCat;
+      writes.push({kind:"expenses",id:b.id,body:b});
+    }
+    var prevRule=rulesOf(g.id)[key]||null;
+    writes.push({kind:"rules",id:g.id,body:ruleBody(g.id,key,catId)});
+    S.sheet=null;
+    putMany(writes);
+    toast(!catId?"“"+name+"” has no category now."
+      :hit===1?"“"+name+"” is now "+label+"."
+      :"Moved "+hit+" expenses named “"+name+"” to "+label+".","Undo",function(){
+      var back=[],j;
+      for(j=0;j<prevOwn.length;j++){
+        var ob=S.expenses[prevOwn[j].id];
+        if(!ob)continue;
+        ob=JSON.parse(JSON.stringify(ob));
+        ob.spendCat=prevOwn[j].cat;
+        back.push({kind:"expenses",id:ob.id,body:ob});
+      }
+      back.push({kind:"rules",id:g.id,body:ruleBody(g.id,key,prevRule)});
+      putMany(back);
+      toast("Put back.");
+    });
+    return;
+  }
+  var prev=e.spendCat||null;
+  var body=JSON.parse(JSON.stringify(e));
+  if(catId)body.spendCat=catId;else delete body.spendCat;
+  S.sheet=null;
+  put("expenses",e.id,body);
+  toast(catId?"“"+name+"” on "+shortDate(e.date)+" is now "+label+"."
+    :"“"+name+"” follows its name again.","Undo",function(){
+    var b2=S.expenses[e.id];
+    if(!b2)return;
+    b2=JSON.parse(JSON.stringify(b2));
+    if(prev)b2.spendCat=prev;else delete b2.spendCat;
+    put("expenses",e.id,b2);
+    toast("Put back.");
+  });
+}
+/* The rules record carries the household's own categories as well as the map,
+   so it is always rewritten whole from the current one. */
+function ruleBody(gid,key,cat){
+  var cur=S.rules[gid],body=cur?JSON.parse(JSON.stringify(cur)):{};
+  if(!body.map)body.map={};
+  if(cat)body.map[key]=cat;else delete body.map[key];
+  body.id=gid;body.gid=gid;body.updatedAt=Date.now();
+  return body;
 }
 function renderBalances(g,n,me){
   var i,max=0,ids=g.members.map(function(m){return m.id;});
@@ -2178,6 +2435,7 @@ function renderSheet(){
   else if(k==="import")h=sheetImport();
   else if(k==="whoami")h=sheetWhoAmI();
   else if(k==="classify")h=sheetClassify();
+  else if(k==="setcat")h=sheetSetcat();
   else if(k==="share")h=sheetShare();
   /* The sheet is rebuilt wholesale, which would otherwise throw the reader back
      to the top every time they tap a row. Carry the scroll position across a
@@ -2607,7 +2865,10 @@ function sheetClassify(){
     var m=list[i];
     h+='<div class="maprow"><span>'+esc(m.label)
       +'<br><span class="note" style="margin:0">'+esc(fmt(m.cents,g.currency))+' · '+m.n
-      +(m.n===1?" expense":" expenses")+'</span></span>'
+      +(m.n===1?" expense":" expenses")
+      /* A name whose rule has been overridden on some of its expenses would
+         otherwise look as though it governs all of them. */
+      +(m.own?' · <span class="byhand">'+m.own+' set by hand</span>':"")+'</span></span>'
       +'<select class="inp" data-rule="'+esc(m.key)+'">'
       +'<option value=""'+(m.cat==="unclassified"?" selected":"")+'>Choose a category…</option>';
     for(j=0;j<opts.length-1;j++)
@@ -2834,6 +3095,9 @@ function saveExpense(){
     date:F.date,note:F.note.trim(),mode:F.mode,payers:payers,shares:res.shares,rawSplit:raw,
     createdAt:prev?prev.createdAt:Date.now()};
   if(prev&&prev.series)body.series=prev.series;
+  /* The form has no category field of its own, so editing an expense must not
+     quietly undo a category set by hand on the Spending tab. */
+  if(prev&&prev.spendCat)body.spendCat=prev.spendCat;
   /* The expense being saved is the first of the run, so the series counts from
      its date and makes nothing until the next one falls due. */
   var rule=(F.rule&&F.rule.unit&&!body.series&&isDate(F.date))?F.rule:null;
@@ -2964,14 +3228,24 @@ document.addEventListener("click",function(ev){
   if(a==="pick"){S.gid=t.getAttribute("data-id");lsSet("evenly.gid",S.gid);S.tab="expenses";S.shown=200;render();return;}
   if(a==="tab"){S.tab=t.getAttribute("data-tab");render();return;}
   if(a==="showmore"){S.shown+=300;render();return;}
-  if(a==="pickmonth"){S.month=t.getAttribute("data-m");render();return;}
-  if(a==="pickyear"){S.year=t.getAttribute("data-y");render();return;}
+  /* A list left open 300 rows deep should not follow the reader into the next
+     month, where those rows are a different set of expenses entirely. */
+  if(a==="pickmonth"){S.month=t.getAttribute("data-m");S.exprows=40;render();return;}
+  if(a==="pickyear"){S.year=t.getAttribute("data-y");S.exprows=40;render();return;}
   if(a==="pickcat"){
     var pc=t.getAttribute("data-id");
     S.cat=S.cat===pc?null:pc;
+    S.exprows=40;
     render();return;
   }
-  if(a==="span"){S.span=t.getAttribute("data-v");render();return;}
+  if(a==="span"){S.span=t.getAttribute("data-v");S.exprows=40;render();return;}
+  if(a==="moreexprows"){S.exprows+=60;render();return;}
+  if(a==="expcat"){S.sheet={kind:"setcat",gid:S.gid,id:t.getAttribute("data-id"),scope:"one"};render();return;}
+  if(a==="catscope"){
+    if(S.sheet){S.sheet.scope=t.getAttribute("data-v");render();}
+    return;
+  }
+  if(a==="applycat"){applyCat(t.getAttribute("data-id")||null);return;}
   if(a==="classify"){S.showCats=12;S.catQuery="";S.sheet={kind:"classify",gid:S.gid};render();return;}
   if(a==="morecats"){S.showCats+=12;render();return;}
   if(a==="exportun"){exportUnclassified();return;}
